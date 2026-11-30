@@ -25,6 +25,7 @@ SHOTS = [
     ("dashboard-by-media.png", "dashboard-selection", ("section.card", "By media"), (1360, 900)),
     ("dashboard-none-selected.png", "dashboard-none-selected", (".empty-state", None), (1360, 900)),
     ("dashboard-dark.png", "dashboard-dark", None, (1360, 900)),
+    ("dashboard-saved-note.png", "dashboard-saved", None, (1360, 430)),
     ("topbar-matter-link.png", "dashboard-light", (".topbar", None), (1360, 900)),
     ("topbar-read-only.png", "read-only", (".topbar", None), (1360, 900)),
     ("media.png", "media", None, (1360, 900)),
