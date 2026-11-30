@@ -5,7 +5,7 @@ namespace Accession.Data.Schema;
 public static class InventorySchema
 {
     /// <summary>Schema version written by this build of the application.</summary>
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
 
     internal static string LoadScript(string fileName)
     {

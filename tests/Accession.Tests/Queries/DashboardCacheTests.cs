@@ -10,8 +10,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Accession.Tests.Queries;
 
 /// <summary>
-/// Duplicates and files by year read every file (tens of seconds on millions of files), so they are saved on this
-/// computer per inventory and media selection, and used while the inventory's data is unchanged.
+/// Duplicates read every hashed file (a minute or more on millions of files), so the last result of each media selection is
+/// saved on this computer and shown when the inventory opens, also after the data changed (with a note); Refresh
+/// recalculates.
 /// </summary>
 public sealed class DashboardCacheTests : IAsyncDisposable
 {
@@ -39,29 +40,35 @@ public sealed class DashboardCacheTests : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
+    private static readonly DateTimeOffset Calculated = new(2026, 9, 27, 8, 30, 0, TimeSpan.Zero);
+
     private static SlowDashboard Sample(long unique) => new(
         new DuplicateSummary { HashedFiles = 100, UniqueFiles = unique, HashedBytes = 1_000, UniqueBytes = 600 },
-        [new MediaDuplicates { MediaKey = 1, HashedFiles = 100, UniqueFiles = unique }],
-        [new YearTotal { Year = "2021", FileCount = 7, TotalBytes = 70 }]);
+        [new MediaDuplicates { MediaKey = 1, HashedFiles = 100, UniqueFiles = unique }]);
 
     private string Version() => DashboardCache.DataVersion(_test.Session.Database, _queries);
 
     [Fact]
-    public void Saved_sections_come_back_per_media_selection_and_data_version()
+    public void The_last_result_of_each_media_selection_comes_back_with_its_time_and_whether_it_is_current()
     {
         var version = Version();
-        _cache.Put(Inventory, version, DashboardFilter.All, Sample(60));
-        _cache.Put(Inventory, version, new DashboardFilter([3, 1]), Sample(40));
+        _cache.Put(Inventory, version, DashboardFilter.All, Sample(60), Calculated);
+        _cache.Put(Inventory, version, new DashboardFilter([3, 1]), Sample(40), Calculated);
 
-        Assert.Equal(60, _cache.Get(Inventory, version, DashboardFilter.All)!.Duplicates.UniqueFiles);
-        Assert.Equal(40, _cache.Get(Inventory, version, new DashboardFilter([1, 3]))!.PerMedia[0].UniqueFiles); // order does not matter
-        Assert.Equal("2021", _cache.Get(Inventory, version, DashboardFilter.All)!.Years[0].Year);
+        var all = _cache.Get(Inventory, version, DashboardFilter.All)!;
+        Assert.Equal((60L, Calculated, true), (all.Value.Duplicates.UniqueFiles, all.CalculatedAtUtc, all.IsCurrent));
+        Assert.Equal(40, _cache.Get(Inventory, version, new DashboardFilter([1, 3]))!.Value.PerMedia[0].UniqueFiles); // order does not matter
         Assert.Null(_cache.Get(Inventory, version, new DashboardFilter([1])));
-        Assert.Null(_cache.Get(Inventory, "another version", DashboardFilter.All));
         Assert.Null(_cache.Get(Guid.NewGuid(), version, DashboardFilter.All));
 
-        _cache.Put(Inventory, "new version", DashboardFilter.All, Sample(10)); // the data changed: older entries go
-        Assert.Null(_cache.Get(Inventory, "new version", new DashboardFilter([1, 3])));
+        // The data changed: the saved results stay, marked as calculated before.
+        var stale = _cache.Get(Inventory, "another version", new DashboardFilter([1, 3]))!;
+        Assert.Equal((40L, false), (stale.Value.Duplicates.UniqueFiles, stale.IsCurrent));
+
+        _cache.Put(Inventory, "another version", DashboardFilter.All, Sample(10), Calculated.AddHours(1)); // recalculated
+        Assert.True(_cache.Get(Inventory, "another version", DashboardFilter.All)!.IsCurrent);
+        Assert.Equal(10, _cache.Get(Inventory, "another version", DashboardFilter.All)!.Value.Duplicates.UniqueFiles);
+        Assert.False(_cache.Get(Inventory, "another version", new DashboardFilter([1, 3]))!.IsCurrent);
     }
 
     [Fact]
@@ -90,47 +97,60 @@ public sealed class DashboardCacheTests : IAsyncDisposable
     public void A_damaged_cache_file_is_ignored_and_no_directory_means_no_cache()
     {
         var version = Version();
-        _cache.Put(Inventory, version, DashboardFilter.All, Sample(60));
+        _cache.Put(Inventory, version, DashboardFilter.All, Sample(60), Calculated);
         File.WriteAllText(Directory.GetFiles(_test.Temp.Combine("cache"))[0], "{ not json");
 
         Assert.Null(_cache.Get(Inventory, version, DashboardFilter.All));
 
         var none = new DashboardCache(null, NullLogger<DashboardCache>.Instance);
-        none.Put(Inventory, version, DashboardFilter.All, Sample(60));
+        none.Put(Inventory, version, DashboardFilter.All, Sample(60), Calculated);
         Assert.Null(none.Get(Inventory, version, DashboardFilter.All));
     }
 
     [Fact]
-    public async Task The_dashboard_uses_saved_sections_and_recalculates_after_a_change()
+    public async Task The_dashboard_shows_saved_duplicates_says_when_they_are_older_and_Refresh_recalculates()
     {
         var host = new InventoryHost(new InlineUiDispatcher());
         host.Open(_test.Session);
         var settings = new TestSettings();
         var scans = new ScanHost(host, settings, new App(), TimeProvider.System, NullLoggerFactory.Instance, new NoDialogs(), new InlineUiDispatcher());
         var inventory = _test.Session.Config.InventoryGuid;
-
-        // What a first open calculated and saved (here: made-up numbers, to show they are used).
-        _cache.Put(inventory, Version(), DashboardFilter.All, Sample(60));
-        var vm = new DashboardViewModel(host, scans, _queries, settings, new FileBrowserNavigator(), NullLogger<DashboardViewModel>.Instance,
+        DashboardViewModel Open() => new(host, scans, _queries, settings, new FileBrowserNavigator(), NullLogger<DashboardViewModel>.Instance,
             new InlineUiDispatcher(), _test.Time, _cache);
-        await vm.LastLoad;
-        Assert.Equal("60", vm.UniqueFiles);
-        Assert.Equal("40", vm.DuplicateFiles);
 
-        // A scan changed the data: the real numbers are calculated (2 hashed files, 1 unique) and saved.
+        // What an earlier open calculated and saved (here: made-up numbers, to show they are used).
+        _cache.Put(inventory, Version(), DashboardFilter.All, Sample(60), Calculated);
+        var vm = Open();
+        await vm.LastLoad;
+        Assert.Equal(("60", "40", string.Empty), (vm.UniqueFiles, vm.DuplicateFiles, vm.SavedNote));
+
+        // A scan changed the data: the saved numbers are still shown at once, with when they were calculated.
         using (var scope = _test.Session.Database.Open())
         {
             scope.Connection.Execute("UPDATE Media SET ScanCount = 1, HashedCount = 2");
         }
 
-        var again = new DashboardViewModel(host, scans, _queries, settings, new FileBrowserNavigator(), NullLogger<DashboardViewModel>.Instance,
-            new InlineUiDispatcher(), _test.Time, _cache);
+        var again = Open();
         await again.LastLoad;
-        Assert.Equal("1", again.UniqueFiles);
-        Assert.Equal(1, _cache.Get(inventory, Version(), DashboardFilter.All)!.Duplicates.UniqueFiles);
+        Assert.Equal("60", again.UniqueFiles);
+        Assert.Contains("Duplicates as calculated on", again.SavedNote, StringComparison.Ordinal);
+        Assert.Contains("Refresh to recalculate", again.SavedNote, StringComparison.Ordinal);
+
+        // Refresh recalculates (2 hashed files, 1 unique) and saves the result.
+        await again.RefreshCommand.ExecuteAsync(null);
+        Assert.Equal(("1", string.Empty), (again.UniqueFiles, again.SavedNote));
+        Assert.True(_cache.Get(inventory, Version(), DashboardFilter.All)!.IsCurrent);
+        Assert.Equal(1, _cache.Get(inventory, Version(), DashboardFilter.All)!.Value.Duplicates.UniqueFiles);
+
+        // Nothing saved for a selection: calculated right away.
+        File.Delete(Directory.GetFiles(_test.Temp.Combine("cache"))[0]);
+        var fresh = Open();
+        await fresh.LastLoad;
+        Assert.Equal("1", fresh.UniqueFiles);
 
         vm.Dispose();
         again.Dispose();
+        fresh.Dispose();
         await scans.ShutdownAsync();
         host.Close();
     }

@@ -102,7 +102,7 @@ The application is **read-only toward the evidence**: it must never modify sourc
 |---|---|
 | LCK-01 | Only one user/app instance may have an inventory open for writing. This is enforced with the `InventoryLock` table (single row). |
 | LCK-02 | On open the app acquires the lock inside a `BEGIN IMMEDIATE` transaction: if unlocked, or already locked by the same session, it writes user (`DOMAIN\user`), machine name, process ID, session GUID, and lock/heartbeat timestamps. |
-| LCK-03 | While open, the app updates `HeartbeatAtUtc` every 60 seconds. |
+| LCK-03 | While open, the app updates `HeartbeatAtUtc` every 60 seconds. While a long Dashboard read runs (duplicates), the update waits for it, at most 5 minutes (well within the 10-minute stale threshold), instead of interrupting it. |
 | LCK-04 | If the inventory is locked by someone else, show a dialog with who/where/since/last heartbeat and options: **Open Read-Only**, **Cancel**, and – only if the heartbeat is older than 10 minutes (stale) – **Take Over Lock**. Taking over is confirmed and audited (`LockForced`) with the previous holder's details. |
 | LCK-05 | **Read-only mode** allows Dashboard, File browser, Errors, Audit log and Export. All modifying actions are disabled and the title bar shows "READ-ONLY". |
 | LCK-06 | The lock is released on close, including normal app exit. After a crash the lock becomes stale and can be taken over per LCK-04. |
@@ -192,7 +192,7 @@ flowchart TD
 | SCN-22 | All database writes go through **one writer** that commits in batches (default 10,000 rows or 2 seconds, whichever comes first), and as soon as no rows have come for 200 ms, so an idle batch never holds the write lock. |
 | SCN-23 | Must support **10 million+ files per inventory** without degrading the UI. Grids use UI virtualization and paged queries. |
 | SCN-24 | Progress shows: current media, phase, folders/files found, files hashed / total, bytes hashed / total, throughput (files/s, MB/s), elapsed time, ETA, errors so far. |
-| SCN-25 | At the end of a scan the app computes summary data (per media and per extension counts and bytes), updates `Media` totals and status (`Completed`, or `CompletedWithErrors` if errors exist), and closes the `ScanLog` entry. |
+| SCN-25 | At the end of a scan the app computes summary data (per media and per extension, and per media and modified year, counts and bytes), updates `Media` totals and status (`Completed`, or `CompletedWithErrors` if errors exist), and closes the `ScanLog` entry. |
 
 #### 5.5.4 Resume logic
 
@@ -243,7 +243,7 @@ flowchart TD
 | DSH-08 | **Largest Files**: top 100 by size (Media ID, relative path, size, modified). |
 | DSH-09 | Clicking a row (media, category, extension, year) opens the **File browser** with that filter applied, together with the dashboard's media selection (one media or several). |
 | DSH-10 | Dashboard data is produced by **named SQL query sets** kept separate from the UI code (embedded resource files, one query per widget) so they can be replaced by the SQL queries the business owner will provide. The queries in this document are placeholders. |
-| DSH-11 | Dashboard must load in **≤ 3 seconds for 10M files** for the summary tiles, By Media, By Category and By Extension sections, using the summary tables filled at scan end (SCN-25). Duplicates, By Year and Largest Files may load in the background with a busy indicator. Duplicates, duplicates per media and By Year are saved on the computer per inventory and media selection (%LOCALAPPDATA%\Accession\cache\dashboard) and reused while the inventory's data is unchanged (a fingerprint of the Media and ScanLog tables and the query texts), so reopening a large inventory shows them at once; a scan, rescan, retry or media deletion recalculates them once. |
+| DSH-11 | Dashboard must load in **≤ 3 seconds for 10M files** for the summary tiles, By Media, By Category and By Extension sections, using the summary tables filled at scan end (SCN-25). By Year reads the per-year summary and Largest Files the size index. Duplicates and duplicates per media read the SHA-1 index alone (`IX_File_Sha1` holds the hash, media and size: about 10 seconds for 20M files on a local disk) and load in the background with a busy indicator. The last result of each media selection is saved on the computer (%LOCALAPPDATA%\Accession\cache\dashboard) and shown at once when the inventory opens, also after the data changed (a fingerprint of the Media and ScanLog tables and the query texts): the Dashboard then says when it was calculated, and **Refresh** recalculates it. Nothing saved for a selection: calculated right away. The Files footer without filters (or with only a media selection) uses the `Media` totals instead of counting every file, unless one of the media is being scanned. |
 | DSH-12 | Sizes are shown in the unit chosen in settings (section 5.11). |
 
 ### 5.8 File browser
@@ -459,7 +459,7 @@ CREATE TABLE File (
 );
 CREATE INDEX IX_File_Folder        ON File (FolderId);
 CREATE INDEX IX_File_Media_Ext     ON File (MediaKey, Extension);
-CREATE INDEX IX_File_Sha1          ON File (Sha1) WHERE Sha1 IS NOT NULL;
+CREATE INDEX IX_File_Sha1          ON File (Sha1, MediaKey, SizeBytes) WHERE Sha1 IS NOT NULL; -- v5: duplicates from the index alone
 CREATE INDEX IX_File_Media_Pending ON File (MediaKey) WHERE HashStatus = 0;
 CREATE INDEX IX_File_Size          ON File (SizeBytes);
 
@@ -519,6 +519,15 @@ CREATE TABLE MediaExtensionSummary (
     FileCount           INTEGER NOT NULL,
     TotalBytes          INTEGER NOT NULL,
     PRIMARY KEY (MediaKey, Extension)
+);
+
+-- v5. Filled at the end of each scan; drives the dashboard's files by year.
+CREATE TABLE MediaYearSummary (
+    MediaKey            INTEGER NOT NULL REFERENCES Media (MediaKey),
+    Year                TEXT    NOT NULL,                     -- yyyy (UTC modified date) or 'Unknown'
+    FileCount           INTEGER NOT NULL,
+    TotalBytes          INTEGER NOT NULL,
+    PRIMARY KEY (MediaKey, Year)
 );
 
 CREATE TABLE AuditLog (

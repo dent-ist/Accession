@@ -55,7 +55,14 @@
     {
         <div class="banner is-info">
             <Icon Name="info" />
-            <span>A scan is running. Duplicates, files by year and largest files load when it finishes, so the scan is not slowed down.</span>
+            <span>A scan is running. Duplicates are not calculated until it finishes, so the scan is not slowed down.</span>
+        </div>
+    }
+    @if (!string.IsNullOrEmpty(Model.SavedNote))
+    {
+        <div class="banner is-info saved-note">
+            <Icon Name="info" />
+            <span>@Model.SavedNote</span>
         </div>
     }
 

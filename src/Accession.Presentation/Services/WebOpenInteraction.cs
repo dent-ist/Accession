@@ -20,7 +20,8 @@ public sealed class WebOpenInteraction(DialogCenter dialogs, INativeDialogs nati
     public bool ConfirmUpgrade(int fromVersion, int toVersion) => Ask(new ChoiceDialog(
         "Upgrade inventory",
         $"This inventory was created by an older version of Accession (schema version {fromVersion}). " +
-        $"It must be upgraded to version {toVersion} before it can be opened.\n\nA backup copy of the inventory file is made first.",
+        $"It must be upgraded to version {toVersion} before it can be opened.\n\nA backup copy of the inventory file is made first. " +
+        "On a large inventory (millions of files) the backup and upgrade can take several minutes.",
         [new DialogChoice(Cancel, "Cancel"), new DialogChoice("upgrade", "Back up and upgrade", DialogChoiceStyle.Primary)],
         Cancel)) == "upgrade";
 

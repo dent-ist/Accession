@@ -6,9 +6,24 @@ namespace Accession.Tests.TestSupport;
 /// <summary>Turns a newly created inventory back into a schema v1 file, as older versions of Accession wrote it.</summary>
 public static class SchemaDowngrade
 {
+    /// <summary>A schema v4 file: the SHA-1 index on the hash alone, no files-per-year summary.</summary>
+    public static void ToV4(string dbPath)
+    {
+        using var connection = SqliteConnectionFactory.Open(dbPath);
+        connection.Execute(
+            """
+            DROP TABLE MediaYearSummary;
+            DROP INDEX IX_File_Sha1;
+            CREATE INDEX IX_File_Sha1 ON File (Sha1) WHERE Sha1 IS NOT NULL;
+            UPDATE SchemaMigration SET Version = 4;
+            UPDATE InventoryConfig SET SchemaVersion = 4;
+            """);
+    }
+
     /// <summary>A schema v3 file: no media outside the root (no location columns).</summary>
     public static void ToV3(string dbPath)
     {
+        ToV4(dbPath);
         using var connection = SqliteConnectionFactory.Open(dbPath);
         connection.Execute(
             """

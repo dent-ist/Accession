@@ -106,6 +106,7 @@ internal sealed class FakeDashboard : ObservableObject, IDashboardModel
     public string DuplicateSize => ScanInProgress ? string.Empty : "184.3 GB";
     public string DuplicateNote => ScanInProgress ? "available when the scan finishes" : "by SHA-1";
     public string ErrorCount => "39";
+    public string SavedNote { get; set; } = string.Empty;
     public ObservableCollection<DashboardMediaRowVm> ByMedia { get; } = [];
     public ObservableCollection<BarRow> ByCategory { get; } = [];
     public BarRow? SelectedCategory { get; set; }

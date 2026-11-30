@@ -31,7 +31,7 @@ and it is used instead of the built-in one.
 | `ByMedia.sql` | MediaKey, MediaId, Status, FolderCount, FileCount, TotalBytes, HashedCount, ErrorCount, ScanCount, LastScanCompletedUtc | `Media` (fast) |
 | `ByCategory.sql` | CategoryId, Category, SortOrder, FileCount, TotalBytes | `MediaExtensionSummary` (fast) |
 | `ByExtension.sql` | Extension, Category, FileCount, TotalBytes | `MediaExtensionSummary` (fast) |
-| `Duplicates.sql` | HashedFiles, UniqueFiles, HashedBytes, UniqueBytes, NotHashedFiles | `File` (background) |
-| `DuplicatesByMedia.sql` | MediaKey, HashedFiles, UniqueFiles | `File` (background) |
-| `ByYear.sql` | Year, FileCount, TotalBytes | `File` modified date, UTC year (background) |
+| `Duplicates.sql` | HashedFiles, UniqueFiles, HashedBytes, UniqueBytes, NotHashedFiles | `IX_File_Sha1` index (background) |
+| `DuplicatesByMedia.sql` | MediaKey, HashedFiles, UniqueFiles | `IX_File_Sha1` index (background) |
+| `ByYear.sql` | Year, FileCount, TotalBytes | `MediaYearSummary` (fast) |
 | `LargestFiles.sql` | MediaKey, MediaId, RelativePath, SizeBytes, ModifiedUtc | `File` top `@Limit` (background) |

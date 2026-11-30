@@ -17,6 +17,12 @@ public sealed class InventoryLockService : IDisposable
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// How long the heartbeat waits for a long read (the Dashboard's duplicates) instead of interrupting it: well within
+    /// <see cref="StaleAfter"/>, so the lock never looks abandoned to others.
+    /// </summary>
+    public static readonly TimeSpan MaxHeartbeatDelay = TimeSpan.FromMinutes(5);
+
     private readonly InventoryDatabase _database;
     private readonly IUserContext _user;
     private readonly IAuditService _audit;
@@ -26,6 +32,7 @@ public sealed class InventoryLockService : IDisposable
     private readonly IProcessProbe _processes;
     private readonly Lock _gate = new();
     private ITimer? _heartbeat;
+    private DateTimeOffset _lastBeat;
 
     public InventoryLockService(
         InventoryDatabase database,
@@ -178,14 +185,27 @@ public sealed class InventoryLockService : IDisposable
             return;
         }
 
+        // A long read on a large inventory can take minutes, and the heartbeat's write would interrupt it every minute, so it
+        // never finished. The beat waits for it instead, but not so long that the lock looks abandoned.
+        var now = _timeProvider.GetUtcNow();
+        if (LongReads.IsActive(_database.Path) && now - _lastBeat < MaxHeartbeatDelay)
+        {
+            _logger.LogDebug("Inventory lock heartbeat postponed while a long read runs");
+            return;
+        }
+
         try
         {
             using var scope = _database.Open();
             LongReads.WriteStarting(scope.Connection);
             var updated = scope.Connection.Execute(
                 "UPDATE InventoryLock SET HeartbeatAtUtc = @now WHERE LockId = 1 AND IsLocked = 1 AND SessionGuid = @SessionGuid",
-                new { now = _timeProvider.GetUtcNow(), SessionGuid });
-            if (updated == 0)
+                new { now, SessionGuid });
+            if (updated > 0)
+            {
+                _lastBeat = now;
+            }
+            else
             {
                 _logger.LogWarning("Inventory lock was taken over by another session");
                 IsHeld = false;
@@ -218,6 +238,7 @@ public sealed class InventoryLockService : IDisposable
     private void WriteOwnLock(DbScope scope)
     {
         var now = _timeProvider.GetUtcNow();
+        _lastBeat = now;
         scope.Connection.Execute(
             """
             UPDATE InventoryLock SET IsLocked = 1, LockedBy = @LockedBy, MachineName = @MachineName, ProcessId = @ProcessId,

@@ -124,7 +124,7 @@ public sealed class DashboardQueries
     public IReadOnlyList<ExtensionTotal> ByExtension(InventoryDatabase database, DashboardFilter filter, CancellationToken cancellationToken = default) =>
         Run<ExtensionTotal>(database, "ByExtension", filter, cancellationToken);
 
-    // Duplicates, DuplicatesByMedia and ByYear read every file: long reads that give way to writes (LongReads) and stop at
+    // Duplicates and DuplicatesByMedia read the whole SHA-1 index (seconds to a minute on millions of files): long reads that give way to writes (LongReads) and stop at
     // once when cancelled. They throw a SqliteException with LongReads.InterruptedErrorCode when interrupted.
 
     public DuplicateSummary Duplicates(InventoryDatabase database, DashboardFilter filter, CancellationToken cancellationToken = default) =>
@@ -134,7 +134,7 @@ public sealed class DashboardQueries
         Run<MediaDuplicates>(database, "DuplicatesByMedia", filter, cancellationToken, longRead: true);
 
     public IReadOnlyList<YearTotal> ByYear(InventoryDatabase database, DashboardFilter filter, CancellationToken cancellationToken = default) =>
-        Run<YearTotal>(database, "ByYear", filter, cancellationToken, longRead: true);
+        Run<YearTotal>(database, "ByYear", filter, cancellationToken);
 
     public IReadOnlyList<LargeFile> LargestFiles(InventoryDatabase database, DashboardFilter filter, CancellationToken cancellationToken = default) =>
         Run<LargeFile>(database, "LargestFiles", filter, cancellationToken, LargestFilesLimit);

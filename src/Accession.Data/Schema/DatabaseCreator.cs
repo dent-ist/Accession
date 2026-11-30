@@ -39,6 +39,7 @@ public static class DatabaseCreator
             connection.Execute(InventorySchema.LoadScript(Migrations.V002SavedSearches.Script), transaction: transaction);
             connection.Execute(InventorySchema.LoadScript(Migrations.V003SavedSearchMachine.Script), transaction: transaction);
             connection.Execute(InventorySchema.LoadScript(Migrations.V004ExternalMedia.Script), transaction: transaction);
+            connection.Execute(InventorySchema.LoadScript(Migrations.V005FastDashboard.Script), transaction: transaction);
             connection.Execute(
                 """
                 INSERT INTO InventoryConfig (ConfigId, InventoryGuid, SchemaVersion, RootPath, ClientName, ClientCode,
