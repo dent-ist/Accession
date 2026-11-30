@@ -42,6 +42,9 @@ public interface IDashboardModel : INotifyPropertyChanged, IRefreshableScreen
     string DuplicateNote { get; }
     string ErrorCount { get; }
 
+    /// <summary>The duplicates shown were calculated before the latest changes (when, and that Refresh recalculates); empty when current.</summary>
+    string SavedNote { get; }
+
     // Sections
     ObservableCollection<DashboardMediaRowVm> ByMedia { get; }
     ObservableCollection<BarRow> ByCategory { get; }

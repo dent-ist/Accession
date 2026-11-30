@@ -1,6 +1,7 @@
 using Accession.Data.Browsing;
 using Accession.Data.Repositories;
 using Accession.Tests.TestSupport;
+using Dapper;
 
 namespace Accession.Tests.Browsing;
 
@@ -29,6 +30,29 @@ public sealed class FilePagerTests : IDisposable
     }
 
     public void Dispose() => _inventory.Dispose();
+
+    [Fact]
+    public void Without_filters_the_totals_come_from_the_media_rows_unless_a_scan_is_running()
+    {
+        using (var scope = _inventory.Database.Open())
+        {
+            // Totals that differ from the files, to show where the count comes from.
+            scope.Connection.Execute("UPDATE Media SET FileCount = 1000000, TotalBytes = 5");
+        }
+
+        Assert.Equal(1_000_000, _queries.Totals(_inventory.Database, FileFilter.None).FileCount);
+        Assert.Equal(1_000_000, _queries.Totals(_inventory.Database, new FileFilter { MediaKeys = [1] }).FileCount);
+        Assert.Equal(0, _queries.Totals(_inventory.Database, new FileFilter { MediaKeys = [] }).FileCount);
+        Assert.Equal(19, _queries.Totals(_inventory.Database, new FileFilter { MediaKey = 1, IncludeSubfolders = true, FolderId = 2 }).FileCount);
+        Assert.Equal(FileCount, _queries.Totals(_inventory.Database, new FileFilter { MinSize = 0 }).FileCount); // a filter: counted
+
+        using (var scope = _inventory.Database.Open())
+        {
+            scope.Connection.Execute("UPDATE Media SET Status = 'Scanning'"); // its totals are written when the scan ends
+        }
+
+        Assert.Equal(FileCount, _queries.Totals(_inventory.Database, FileFilter.None).FileCount);
+    }
 
     public static TheoryData<FileSortColumn, bool> Sorts => new()
     {

@@ -40,6 +40,7 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
     private bool _updatingFilter;
     private bool _mediaRefreshPending;
     private bool? _lastScanBusy;
+    private bool _recalculate;
     private (SizeUnitSystem Unit, DisplayTimeZone Zone) _displaySettings;
 
     /// <summary>Wait after a selection change before reloading, so ticking several media reloads once.</summary>
@@ -158,6 +159,10 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
     [ObservableProperty]
     public partial string ErrorCount { get; set; } = "—";
 
+    /// <summary>Set while the duplicates shown were calculated before the latest changes (or are being recalculated).</summary>
+    [ObservableProperty]
+    public partial string SavedNote { get; set; } = string.Empty;
+
     // ---- Sections ----
 
     public ObservableCollection<DashboardMediaRowVm> ByMedia { get; } = [];
@@ -200,8 +205,13 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
         _loadCancel?.Cancel();
     }
 
+    /// <summary>Reloads the Dashboard and recalculates the duplicates instead of showing the saved ones.</summary>
     [RelayCommand]
-    private Task Refresh() => ReloadAsync();
+    private Task Refresh()
+    {
+        _recalculate = true;
+        return ReloadAsync();
+    }
 
     /// <summary>Selects the media shown in the filter list (all of them unless searching).</summary>
     [RelayCommand]
@@ -477,60 +487,94 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
             return;
         }
 
-        // Background part: File-table queries. Skipped while a scan runs: long reads would make the scan's
+        // Background part. Files by year and the largest files are quick (a summary table, an index). Duplicates read every
+        // hashed file (a minute or more on millions of files): the last result is saved on this computer and shown at once,
+        // and recalculated only when there is none or on Refresh. Not while a scan runs: a long read would make the scan's
         // database writer wait (rollback-journal mode, required on network shares).
-        if (_scans.IsBusy)
-        {
-            DuplicateNote = "available when the scan finishes";
-            UniqueFiles = DuplicateFiles = "—";
-            DuplicateSize = string.Empty;
-            foreach (var row in ByMedia)
-            {
-                row.Duplicates = "—";
-            }
-
-            return;
-        }
-
+        var recalculate = _recalculate;
+        _recalculate = false;
         IsLoadingDetails = true;
-        DuplicateNote = "calculating…";
         try
         {
             var inventory = session.Config.InventoryGuid;
+            var scanning = _scans.IsBusy;
+            var quick = await Task.Run(() =>
+            {
+                var version = _cache is null ? null : DashboardCache.DataVersion(database, _queries);
+                return (Version: version, Saved: version is null ? null : _cache!.Get(inventory, version, filter),
+                    Years: _queries.ByYear(database, filter, token), Largest: _queries.LargestFiles(database, filter, token));
+            }, token);
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            ShowYearsAndLargest(quick.Years, quick.Largest, unit, zone);
+            var saved = quick.Saved;
+            if (saved is not null)
+            {
+                ShowDuplicates(saved.Value.Duplicates, saved.Value.PerMedia, unit);
+                SavedNote = saved.IsCurrent ? string.Empty : StaleNote(saved.CalculatedAtUtc, zone);
+            }
+
+            if (scanning)
+            {
+                if (saved is null)
+                {
+                    ClearDuplicates("available when the scan finishes");
+                }
+
+                return;
+            }
+
+            if (saved is not null && !recalculate)
+            {
+                return;
+            }
+
+            if (saved is null)
+            {
+                ClearDuplicates("calculating…");
+            }
+            else
+            {
+                SavedNote = "Recalculating the duplicates…";
+            }
+
             var slow = await Task.Run(() =>
             {
-                // Duplicates and years read every file (tens of seconds on millions of files): use the results saved on this
-                // computer while the inventory's data is unchanged.
                 try
                 {
-                    var version = _cache is null ? null : DashboardCache.DataVersion(database, _queries);
-                    var saved = version is null ? null : _cache!.Get(inventory, version, filter);
-                    var sections = saved ?? new SlowDashboard(
-                        _queries.Duplicates(database, filter, token),
-                        _queries.DuplicatesByMedia(database, filter, token),
-                        _queries.ByYear(database, filter, token));
-                    if (saved is null && version is not null && !token.IsCancellationRequested)
+                    var sections = new SlowDashboard(_queries.Duplicates(database, filter, token), _queries.DuplicatesByMedia(database, filter, token));
+                    if (quick.Version is not null && !token.IsCancellationRequested)
                     {
-                        _cache!.Put(inventory, version, filter, sections);
+                        _cache!.Put(inventory, quick.Version, filter, sections, _time.GetUtcNow());
                     }
 
-                    return (Interrupted: false, Sections: (SlowDashboard?)sections, Largest: (IReadOnlyList<LargeFile>?)_queries.LargestFiles(database, filter, token));
+                    return (Interrupted: false, Sections: (SlowDashboard?)sections);
                 }
                 catch (Exception ex) when (Accession.Data.LongReads.IsInterrupted(ex))
                 {
                     // Caught here, not after the await: an exception leaving the task stops the debugger ("user-unhandled").
-                    return (Interrupted: true, Sections: (SlowDashboard?)null, Largest: (IReadOnlyList<LargeFile>?)null);
+                    return (Interrupted: true, Sections: (SlowDashboard?)null);
                 }
             }, token);
-            if (slow.Interrupted && !token.IsCancellationRequested)
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (slow.Interrupted)
             {
                 // Something was written meanwhile (media added, scan queued): the long queries gave way. Try again shortly.
+                _recalculate = recalculate;
                 _ = RetrySlowAsync(token); // its timer starts now, before anyone sees the note below
-                DuplicateNote = "paused while the inventory changes…";
+                Paused(saved);
             }
-            else if (!token.IsCancellationRequested)
+            else
             {
-                ShowSlow(slow.Sections!.Duplicates, slow.Sections.PerMedia, slow.Sections.Years, slow.Largest!, unit, zone);
+                ShowDuplicates(slow.Sections!.Duplicates, slow.Sections.PerMedia, unit);
+                SavedNote = string.Empty;
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException || token.IsCancellationRequested)
@@ -538,9 +582,9 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
         }
         catch (Exception ex) when (Accession.Data.LongReads.IsInterrupted(ex))
         {
-            // Something was written meanwhile (media added, scan queued): the long queries gave way. Try again shortly.
-            _ = RetrySlowAsync(token); // its timer starts now, before anyone sees the note below
-            DuplicateNote = "paused while the inventory changes…";
+            _recalculate = recalculate;
+            _ = RetrySlowAsync(token);
+            Paused(null);
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or System.IO.IOException or InvalidOperationException)
         {
@@ -555,6 +599,21 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
             }
         }
     }
+
+    private void Paused(SavedDashboard? saved)
+    {
+        if (saved is null)
+        {
+            DuplicateNote = "paused while the inventory changes…";
+        }
+        else
+        {
+            SavedNote = "Recalculating the duplicates is paused while the inventory changes…";
+        }
+    }
+
+    private static string StaleNote(DateTimeOffset calculatedAtUtc, DisplayTimeZone zone) =>
+        $"Duplicates as calculated on {TimeFormatter.Format(calculatedAtUtc, zone)}; the inventory has changed since. Refresh to recalculate them.";
 
     /// <summary>After the long queries gave way to a write, reload once things are quiet (unless something reloaded already).</summary>
     public static readonly TimeSpan RetryAfterInterrupt = TimeSpan.FromSeconds(3);
@@ -644,20 +703,24 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
     /// <summary>Empties the background sections (no media selected).</summary>
     private void ClearSlow(string note)
     {
-        UniqueFiles = DuplicateFiles = "—";
-        DuplicateSize = string.Empty;
-        DuplicateNote = note;
-        foreach (var row in ByMedia)
-        {
-            row.Duplicates = "—";
-        }
-
+        ClearDuplicates(note);
         ByYear.Clear();
         LargestFiles.Clear();
     }
 
-    private void ShowSlow(DuplicateSummary d, IReadOnlyList<MediaDuplicates> perMedia, IReadOnlyList<YearTotal> years,
-        IReadOnlyList<LargeFile> largest, SizeUnitSystem unit, DisplayTimeZone zone)
+    private void ClearDuplicates(string note)
+    {
+        UniqueFiles = DuplicateFiles = "—";
+        DuplicateSize = string.Empty;
+        DuplicateNote = note;
+        SavedNote = string.Empty;
+        foreach (var row in ByMedia)
+        {
+            row.Duplicates = "—";
+        }
+    }
+
+    private void ShowDuplicates(DuplicateSummary d, IReadOnlyList<MediaDuplicates> perMedia, SizeUnitSystem unit)
     {
         var culture = CultureInfo.CurrentCulture;
         UniqueFiles = d.UniqueFiles.ToString("N0", culture);
@@ -670,7 +733,11 @@ public sealed partial class DashboardViewModel : ViewModelBase, IDashboardModel,
         {
             row.Duplicates = dupByMedia.TryGetValue(row.MediaKey, out var dup) ? dup.DuplicateFiles.ToString("N0", culture) : "—";
         }
+    }
 
+    private void ShowYearsAndLargest(IReadOnlyList<YearTotal> years, IReadOnlyList<LargeFile> largest, SizeUnitSystem unit, DisplayTimeZone zone)
+    {
+        var culture = CultureInfo.CurrentCulture;
         var maxYearFiles = Math.Max(1, years.Count == 0 ? 1 : years.Max(y => y.FileCount));
         ByYear.Clear();
         foreach (var y in years)

@@ -3,7 +3,10 @@ using Dapper;
 
 namespace Accession.Data.Repositories;
 
-/// <summary><c>MediaExtensionSummary</c>: per media, per extension file counts and bytes (drives the dashboard).</summary>
+/// <summary>
+/// <c>MediaExtensionSummary</c> and <c>MediaYearSummary</c>: per media, file counts and bytes by extension and by modified year
+/// (they drive the dashboard, so it does not read every file).
+/// </summary>
 public sealed class SummaryRepository(DbScope scope) : RepositoryBase(scope)
 {
     /// <summary>Recomputes the summary rows of a media from its File rows.</summary>
@@ -15,6 +18,11 @@ public sealed class SummaryRepository(DbScope scope) : RepositoryBase(scope)
             SELECT MediaKey, lower(Extension), COUNT(*), SUM(SizeBytes)
             FROM File WHERE MediaKey = @mediaKey
             GROUP BY MediaKey, lower(Extension);
+            DELETE FROM MediaYearSummary WHERE MediaKey = @mediaKey;
+            INSERT INTO MediaYearSummary (MediaKey, Year, FileCount, TotalBytes)
+            SELECT MediaKey, COALESCE(substr(ModifiedUtc, 1, 4), 'Unknown'), COUNT(*), SUM(SizeBytes)
+            FROM File WHERE MediaKey = @mediaKey
+            GROUP BY MediaKey, 2;
             """,
             new { mediaKey },
             Transaction);

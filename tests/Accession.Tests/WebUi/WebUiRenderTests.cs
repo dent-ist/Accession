@@ -66,6 +66,18 @@ public sealed class WebUiRenderTests
     }
 
     [Fact]
+    public async Task Saved_duplicates_from_before_the_latest_scans_say_so()
+    {
+        var html = await RenderAsync(new FakeShell(new FakeDashboard()));
+        Assert.DoesNotContain("saved-note", html);
+
+        var note = "Duplicates as calculated on 2026-11-28 14:05; the inventory has changed since. Refresh to recalculate them.";
+        html = await RenderAsync(new FakeShell(new FakeDashboard { SavedNote = note }), "dashboard-saved");
+        Assert.Contains("saved-note", html);
+        Assert.Contains("Refresh to recalculate them.", html);
+    }
+
+    [Fact]
     public async Task Matter_link_shows_next_to_the_matter_when_set()
     {
         var html = await RenderAsync(new FakeShell(new FakeDashboard()));

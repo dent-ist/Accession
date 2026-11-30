@@ -166,6 +166,11 @@ public sealed class FileBrowserQueries
     {
         ArgumentNullException.ThrowIfNull(filter);
         using var scope = database.Open();
+        if (MediaTotals(scope, filter) is { } fromMedia)
+        {
+            return fromMedia;
+        }
+
         var (where, parameters) = BuildWhere(scope, filter);
         var needsCategory = filter.CategoryId is not null;
         var sql =
@@ -178,6 +183,35 @@ public sealed class FileBrowserQueries
             WHERE {where}
             """;
         return scope.Connection.QuerySingle<FileTotals>(new CommandDefinition(sql, parameters, commandTimeout: 0, cancellationToken: cancellationToken));
+    }
+
+    /// <summary>
+    /// Without filters (or only a media selection), the totals the scans keep on the Media rows: counting every file reads the
+    /// whole inventory (minutes on millions of files over the network). Null while one of the media is being scanned, because
+    /// its totals are written when the scan ends.
+    /// </summary>
+    private static FileTotals? MediaTotals(DbScope scope, FileFilter filter)
+    {
+        if (filter with { MediaKey = null, MediaKeys = null } != FileFilter.None)
+        {
+            return null;
+        }
+
+        var totals = scope.Connection.QuerySingle<(long Scanning, long FileCount, long TotalBytes)>(
+            """
+            SELECT COUNT(CASE WHEN m.Status IN ('Queued', 'Scanning', 'Hashing', 'Paused') THEN 1 END),
+                   COALESCE(SUM(m.FileCount), 0), COALESCE(SUM(m.TotalBytes), 0)
+            FROM Media m
+            WHERE m.IsDeleted = 0
+              AND (@mediaKey IS NULL OR m.MediaKey = @mediaKey)
+              AND (@mediaKeys IS NULL OR m.MediaKey IN (SELECT value FROM json_each(@mediaKeys)))
+            """,
+            new
+            {
+                mediaKey = filter.MediaKey,
+                mediaKeys = filter.MediaKeys is { } keys ? System.Text.Json.JsonSerializer.Serialize(keys) : null,
+            });
+        return totals.Scanning > 0 ? null : new FileTotals { FileCount = totals.FileCount, TotalBytes = totals.TotalBytes };
     }
 
     /// <summary>The WHERE clause (over <c>f</c> File, <c>m</c> Media, <c>fo</c> Folder, <c>cat</c> category) for a filter.</summary>

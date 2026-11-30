@@ -7,7 +7,7 @@ namespace Accession.Data.Repositories;
 public sealed class ScanDataRepository(DbScope scope) : RepositoryBase(scope)
 {
     /// <summary>
-    /// Deletes all Folder, File, ScanError and MediaExtensionSummary rows of a media (rescan and delete media).
+    /// Deletes all Folder, File, ScanError and summary rows of a media (rescan and delete media).
     /// ScanLog and AuditLog rows are kept.
     /// </summary>
     public void DeleteForMedia(long mediaKey) =>
@@ -15,6 +15,7 @@ public sealed class ScanDataRepository(DbScope scope) : RepositoryBase(scope)
             """
             DELETE FROM ScanError WHERE MediaKey = @mediaKey;
             DELETE FROM MediaExtensionSummary WHERE MediaKey = @mediaKey;
+            DELETE FROM MediaYearSummary WHERE MediaKey = @mediaKey;
             DELETE FROM File WHERE MediaKey = @mediaKey;
             DELETE FROM Folder WHERE MediaKey = @mediaKey;
             """,

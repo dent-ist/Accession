@@ -84,6 +84,31 @@ public sealed class MigrationTests : IDisposable
     }
 
     [Fact]
+    public void Version_5_counts_duplicates_from_the_index_and_fills_the_files_per_year_summary()
+    {
+        using (var scope = _inventory.Database.Open())
+        {
+            scope.Connection.Execute(
+                """
+                INSERT INTO Media (MediaKey, MediaId, RelativePath, Status, AddedAtUtc, AddedBy) VALUES (1, 'M1', '\M1\', 'Completed', '2026-01-01T00:00:00.0000000Z', 'u');
+                INSERT INTO Folder (FolderId, MediaKey, Name, RelativePath) VALUES (1, 1, 'M1', '\M1\');
+                INSERT INTO File (MediaKey, FolderId, Name, Extension, SizeBytes, ModifiedUtc) VALUES
+                    (1, 1, 'a.txt', 'txt', 10, '2019-05-01T00:00:00.0000000Z'),
+                    (1, 1, 'b.txt', 'txt', 20, '2019-07-01T00:00:00.0000000Z'),
+                    (1, 1, 'c.txt', 'txt', 5, NULL);
+                """);
+        }
+
+        new MigrationRunner(_time).Upgrade(_inventory.DbPath, @"CORP\jdoe", "0.2.0");
+
+        using var check = _inventory.Database.Open();
+        Assert.Equal(
+            [("2019", 2L, 30L), ("Unknown", 1L, 5L)],
+            check.Connection.Query<(string, long, long)>("SELECT Year, FileCount, TotalBytes FROM MediaYearSummary ORDER BY Year").ToList());
+        Assert.Equal(["Sha1", "MediaKey", "SizeBytes"], check.Connection.Query<string>("SELECT name FROM pragma_index_info('IX_File_Sha1')").ToList());
+    }
+
+    [Fact]
     public void Older_inventory_is_upgraded_with_backup()
     {
         var runner = V2Runner(new AddNotesColumn());

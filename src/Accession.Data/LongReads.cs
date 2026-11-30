@@ -5,12 +5,13 @@ using SQLitePCL;
 namespace Accession.Data;
 
 /// <summary>
-/// Long background reads (the Dashboard's duplicates and years: tens of seconds on millions of files) that give way to
+/// Long background reads (the Dashboard's duplicates: tens of seconds on millions of files) that give way to
 /// everything else. Inventories use a rollback journal (WAL is not safe on network shares, NFR-04): a write must wait
 /// until every reader has finished, and while it waits no new read may start. A long report query would therefore
 /// freeze the app behind any small write (adding media, queueing a scan, an audit entry). So every write first interrupts
 /// the long reads on that inventory (SQLite error 9: <see cref="WriteStarting"/> at the start of transactions, audit
-/// entries, scan batches and the lock heartbeat); they are run again later.
+/// entries and scan batches); they are run again later. The lock heartbeat waits for them instead (up to
+/// <see cref="Locking.InventoryLockService.MaxHeartbeatDelay"/>).
 /// </summary>
 public static class LongReads
 {
@@ -45,6 +46,10 @@ public static class LongReads
 
         return reads.Values.Count(entry => entry.Interrupt());
     }
+
+    /// <summary>True while a long read runs on this inventory.</summary>
+    public static bool IsActive(string databasePath) =>
+        !Active.IsEmpty && Active.TryGetValue(Key(databasePath), out var reads) && !reads.IsEmpty;
 
     /// <summary>True when <paramref name="ex"/> is a query stopped by <see cref="Interrupt"/>.</summary>
     public static bool IsInterrupted(Exception ex) => ex is SqliteException { SqliteErrorCode: InterruptedErrorCode };

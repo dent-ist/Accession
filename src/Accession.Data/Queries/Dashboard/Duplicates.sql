@@ -1,17 +1,24 @@
 -- Duplicates by SHA-1 across the selected media (hashed files only).
 -- Unique bytes count each hash once; duplicate bytes = HashedBytes - UniqueBytes.
-WITH f AS (
-    SELECT f.Sha1, f.SizeBytes
-    FROM File f JOIN Media m ON m.MediaKey = f.MediaKey AND m.IsDeleted = 0
+-- One pass over the index IX_File_Sha1 (Sha1, MediaKey, SizeBytes), in hash order, without reading the File table:
+-- "+f.MediaKey" stops SQLite from using the MediaKey index instead (which would read every row and sort them).
+WITH g AS (
+    SELECT COUNT(*) AS Files, SUM(f.SizeBytes) AS Bytes, MAX(f.SizeBytes) AS SizeBytes
+    FROM File f
     WHERE f.Sha1 IS NOT NULL
-      AND (@MediaKeysJson IS NULL OR m.MediaKey IN (SELECT value FROM json_each(@MediaKeysJson)))
-),
-g AS (SELECT Sha1, MAX(SizeBytes) AS SizeBytes FROM f GROUP BY Sha1)
+      AND +f.MediaKey IN (SELECT m.MediaKey FROM Media m
+                          WHERE m.IsDeleted = 0
+                            AND (@MediaKeysJson IS NULL OR m.MediaKey IN (SELECT value FROM json_each(@MediaKeysJson))))
+    GROUP BY f.Sha1
+)
 SELECT
-    (SELECT COUNT(*) FROM f)                      AS HashedFiles,
-    (SELECT COUNT(*) FROM g)                      AS UniqueFiles,
-    (SELECT COALESCE(SUM(SizeBytes), 0) FROM f)   AS HashedBytes,
-    (SELECT COALESCE(SUM(SizeBytes), 0) FROM g)   AS UniqueBytes,
-    (SELECT COUNT(*) FROM File f2 JOIN Media m2 ON m2.MediaKey = f2.MediaKey AND m2.IsDeleted = 0
+    COALESCE(SUM(g.Files), 0)     AS HashedFiles,
+    COUNT(*)                      AS UniqueFiles,
+    COALESCE(SUM(g.Bytes), 0)     AS HashedBytes,
+    COALESCE(SUM(g.SizeBytes), 0) AS UniqueBytes,
+    (SELECT COUNT(*) FROM File f2
       WHERE f2.HashStatus = 0
-        AND (@MediaKeysJson IS NULL OR m2.MediaKey IN (SELECT value FROM json_each(@MediaKeysJson)))) AS NotHashedFiles;
+        AND f2.MediaKey IN (SELECT m.MediaKey FROM Media m
+                            WHERE m.IsDeleted = 0
+                              AND (@MediaKeysJson IS NULL OR m.MediaKey IN (SELECT value FROM json_each(@MediaKeysJson))))) AS NotHashedFiles
+FROM g;

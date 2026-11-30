@@ -138,6 +138,32 @@ public sealed class InventoryLockServiceTests : IDisposable
     }
 
     [Fact]
+    public void The_heartbeat_waits_for_a_long_read_but_not_long_enough_to_look_abandoned()
+    {
+        using var session = CreateSession("u1", "m1");
+        session.TryAcquire();
+        using var reader = Accession.Data.SqliteConnectionFactory.Open(_inventory.DbPath, readOnly: true);
+        DateTimeOffset Heartbeat() => session.ReadHolder()!.HeartbeatAtUtc;
+
+        using (Accession.Data.LongReads.Enter(_inventory.DbPath, reader))
+        {
+            var acquired = Heartbeat();
+            _time.Advance(TimeSpan.FromMinutes(1));
+            session.Beat(); // postponed: the long read (the Dashboard's duplicates) is not interrupted
+            Assert.Equal(acquired, Heartbeat());
+
+            _time.Advance(InventoryLockService.MaxHeartbeatDelay);
+            session.Beat(); // waited long enough: the beat is written (and interrupts the read)
+            Assert.Equal(_time.GetUtcNow(), Heartbeat());
+            Assert.True(InventoryLockService.MaxHeartbeatDelay < InventoryLockService.StaleAfter);
+        }
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        session.Beat(); // no long read: written at once
+        Assert.Equal(_time.GetUtcNow(), Heartbeat());
+    }
+
+    [Fact]
     public void Release_clears_the_row_and_is_audited()
     {
         using var first = CreateSession("u1", "m1");

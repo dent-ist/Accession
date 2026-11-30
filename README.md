@@ -34,7 +34,7 @@ The version is set in [`Directory.Build.props`](Directory.Build.props) (`<Versio
 
 ### 0.2 – not released yet
 
-Inventory schema version 4 (older inventories are upgraded when opened, with a backup).
+Inventory schema version 5 (older inventories are upgraded when opened, with a backup).
 
 - **Media from other folders and drives** – an inventory can also take USB drives, other shares or any folder, besides the
   subfolders of the root (an option when creating it, or in Inventory Properties). The Media ID defaults to the drive's
@@ -44,6 +44,11 @@ Inventory schema version 4 (older inventories are upgraded when opened, with a b
 - **Files** – *Quick Copy* (right-click) copies files flat into a folder with their original names; one *Add to saved
   search* list and one *Remove* button (ticked files, or all results when none are ticked).
 - **Faster and smoother** – opening a large inventory no longer freezes the window, and the busy spinner keeps turning.
+- **Large inventories** (inventory schema version 5) – the Dashboard's duplicates are counted from the SHA-1 index alone
+  (about 35 times faster on 20 million files) and files by year come from a summary filled at the end of each scan. The
+  last duplicates result is saved and shown at once when the inventory opens, with when it was calculated; *Refresh*
+  recalculates it. The lock heartbeat no longer interrupts these calculations, which could keep them from ever finishing,
+  and the Files screen's total without filters is immediate. Upgrading a very large inventory takes a few minutes once.
 - **Installer** – a Windows installer (MSI) for each release.
 
 ### 0.1 – 2026-09-28

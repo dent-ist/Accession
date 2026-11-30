@@ -25,6 +25,9 @@ public static class ScanRows
             INSERT INTO File (MediaKey, FolderId, Name, Extension, SizeBytes, Sha1, HashStatus)
             VALUES (@mediaKey, @folderId, @name, @extension, @size, @sha1, @hashStatus);
             SELECT last_insert_rowid();
+            -- The media's totals, as a scan leaves them (the Files footer reads them when nothing is filtered).
+            UPDATE Media SET FileCount = FileCount + 1, TotalBytes = TotalBytes + @size,
+                HashedCount = HashedCount + (@sha1 IS NOT NULL) WHERE MediaKey = @mediaKey;
             """,
             new { mediaKey, folderId, name, extension, size, sha1, hashStatus = sha1 is null ? 0 : 1 },
             scope.Transaction);

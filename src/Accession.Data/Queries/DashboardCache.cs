@@ -7,19 +7,23 @@ using Microsoft.Extensions.Logging;
 
 namespace Accession.Data.Queries;
 
-/// <summary>The Dashboard sections that read every file (duplicates, duplicates per media, files by year).</summary>
-public sealed record SlowDashboard(DuplicateSummary Duplicates, IReadOnlyList<MediaDuplicates> PerMedia, IReadOnlyList<YearTotal> Years);
+/// <summary>The Dashboard sections that read every hashed file: duplicates, and duplicates per media.</summary>
+public sealed record SlowDashboard(DuplicateSummary Duplicates, IReadOnlyList<MediaDuplicates> PerMedia);
+
+/// <summary>Saved duplicates of one media selection: when they were calculated, and whether the data is still the same.</summary>
+public sealed record SavedDashboard(SlowDashboard Value, DateTimeOffset CalculatedAtUtc, bool IsCurrent);
 
 /// <summary>
-/// Keeps the slow Dashboard sections on this computer (one small JSON file per inventory in the user's local app data),
-/// so opening a large inventory does not recalculate them from every file each time. An entry is used only while the
-/// inventory's data is unchanged: <see cref="DataVersion"/> changes when a scan, rescan, retry or media deletion changes
-/// the files, and when the dashboard queries change. Each media selection has its own entry.
+/// Keeps the Dashboard's duplicates on this computer (one small JSON file per inventory in the user's local app data), so
+/// opening a large inventory shows them at once instead of reading millions of files again. The last result of each media
+/// selection is kept, also after scans changed the data: <see cref="SavedDashboard.IsCurrent"/> then is false and the
+/// Dashboard says when it was calculated (Refresh recalculates). <see cref="DataVersion"/> changes when a scan, rescan,
+/// retry or media deletion changes the files, and when the dashboard queries change.
 /// </summary>
 public sealed class DashboardCache
 {
     /// <summary>Bump when <see cref="SlowDashboard"/> or its meaning changes: older files are ignored.</summary>
-    public const int FormatVersion = 1;
+    public const int FormatVersion = 2;
 
     /// <summary>Media selections kept per inventory (the least recently saved go first).</summary>
     public const int MaxEntries = 50;
@@ -59,7 +63,7 @@ public sealed class DashboardCache
 
         var scans = scope.Connection.QuerySingle("SELECT COUNT(*) AS Scans, MAX(ScanId) AS LastScan, MAX(EndedAtUtc) AS LastEnded FROM ScanLog");
         text.AppendJoin('|', ((IDictionary<string, object?>)scans).Values.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture))).Append('\n');
-        foreach (var name in new[] { "Duplicates", "DuplicatesByMedia", "ByYear" })
+        foreach (var name in new[] { "Duplicates", "DuplicatesByMedia" })
         {
             text.Append(queries.Runner.LoadSql(name)).Append('\n');
         }
@@ -67,20 +71,20 @@ public sealed class DashboardCache
         return Convert.ToHexStringLower(SHA1.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
 
-    /// <summary>The saved sections for this inventory, data version and media selection; null when there are none.</summary>
-    public SlowDashboard? Get(Guid inventory, string dataVersion, DashboardFilter filter)
+    /// <summary>The last result saved for this inventory and media selection (of any data version); null when there is none.</summary>
+    public SavedDashboard? Get(Guid inventory, string dataVersion, DashboardFilter filter)
     {
         ArgumentNullException.ThrowIfNull(filter);
-        if (Load(inventory) is not { } file || file.FormatVersion != FormatVersion || file.DataVersion != dataVersion)
+        if (Load(inventory) is not { FormatVersion: FormatVersion } file || file.Entries.LastOrDefault(e => e.Filter == Key(filter)) is not { } entry)
         {
             return null;
         }
 
-        return file.Entries.FirstOrDefault(e => e.Filter == Key(filter))?.Value;
+        return new SavedDashboard(entry.Value, entry.CalculatedAtUtc, entry.DataVersion == dataVersion);
     }
 
-    /// <summary>Saves the sections. Entries of an older data version are dropped.</summary>
-    public void Put(Guid inventory, string dataVersion, DashboardFilter filter, SlowDashboard value)
+    /// <summary>Saves the result of a media selection, replacing its previous one.</summary>
+    public void Put(Guid inventory, string dataVersion, DashboardFilter filter, SlowDashboard value, DateTimeOffset calculatedAtUtc)
     {
         ArgumentNullException.ThrowIfNull(filter);
         ArgumentNullException.ThrowIfNull(value);
@@ -92,10 +96,10 @@ public sealed class DashboardCache
         lock (Gate)
         {
             var file = Load(inventory);
-            var entries = file is not null && file.FormatVersion == FormatVersion && file.DataVersion == dataVersion ? file.Entries : [];
+            var entries = file is { FormatVersion: FormatVersion } ? file.Entries : [];
             var key = Key(filter);
-            entries = [.. entries.Where(e => e.Filter != key).TakeLast(MaxEntries - 1), new CacheEntry(key, value)];
-            Save(inventory, new CacheFile(FormatVersion, dataVersion, entries));
+            entries = [.. entries.Where(e => e.Filter != key).TakeLast(MaxEntries - 1), new CacheEntry(key, dataVersion, calculatedAtUtc, value)];
+            Save(inventory, new CacheFile(FormatVersion, entries));
         }
     }
 
@@ -142,7 +146,7 @@ public sealed class DashboardCache
         }
     }
 
-    private sealed record CacheFile(int FormatVersion, string DataVersion, IReadOnlyList<CacheEntry> Entries);
+    private sealed record CacheFile(int FormatVersion, IReadOnlyList<CacheEntry> Entries);
 
-    private sealed record CacheEntry(string Filter, SlowDashboard Value);
+    private sealed record CacheEntry(string Filter, string DataVersion, DateTimeOffset CalculatedAtUtc, SlowDashboard Value);
 }
