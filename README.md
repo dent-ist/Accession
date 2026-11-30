@@ -32,7 +32,7 @@ or collect them in saved searches.
 
 The version is set in [`Directory.Build.props`](Directory.Build.props) (`<Version>`) and shown in the app. Newest first.
 
-### 0.2 – not released yet
+### 0.2 – 2026-11-30
 
 Inventory schema version 5 (older inventories are upgraded when opened, with a backup).
 
